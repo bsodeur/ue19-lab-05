@@ -1,0 +1,72 @@
+name: Build, scan & publish Docker image
+
+# Déclenché à chaque push sur main (+ lancement manuel possible depuis l'onglet Actions)
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-scan-publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read     # lire le code
+      packages: write    # publier sur GitHub Packages (ghcr.io)
+
+    steps:
+      - name: Checkout du code
+        uses: actions/checkout@v6
+
+      - name: Connexion au registre GitHub (ghcr.io)
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Génération des tags et labels de l'image
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+
+      # 1) Build LOCAL (pas encore publié) pour pouvoir le scanner
+      - name: Build de l'image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: |
+            ${{ steps.meta.outputs.tags }}
+            ue19-lab-05:scan
+          labels: ${{ steps.meta.outputs.labels }}
+
+      # 2) Scan de vulnérabilités AVANT publication
+      #    Version épinglée v0.36.0 (préfixe "v") : les anciens tags ont été
+      #    compromis lors de l'attaque supply chain de mars 2026 (CVE-2026-33634).
+      - name: Scan de vulnérabilités avec Trivy
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ue19-lab-05:scan
+          format: table
+          severity: CRITICAL,HIGH,MEDIUM
+          vuln-type: os,library
+          ignore-unfixed: false
+          exit-code: "0"   # "1" pour bloquer la publication si vulnérabilité trouvée
+
+      # 3) Publication sur GitHub Packages
+      - name: Publication de l'image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
